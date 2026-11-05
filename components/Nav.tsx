@@ -279,6 +279,8 @@ export default function Nav() {
                 </AnimatePresence>
               </li>
 
+              <li><NavLink href="/blog">Blog</NavLink></li>
+
               <li><NavLink href="/pricing">Pricing</NavLink></li>
             </ul>
 
@@ -349,6 +351,7 @@ export default function Nav() {
                     onClick={() => setMobileOpen(false)}
                   />
                 ))}
+                <MobileNavLink href="/blog" label="Blog" onClick={() => setMobileOpen(false)} />
                 <MobileNavLink href="/pricing" label="Pricing" onClick={() => setMobileOpen(false)} />
               </div>
 
