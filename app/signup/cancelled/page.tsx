@@ -1,8 +1,9 @@
 /**
- * /signup/cancelled — Stripe Checkout cancel_url.
+ * /signup/cancelled — Stripe Checkout cancel_url, and where the Paystack popup
+ * sends the customer when they close it.
  *
- * Reached when someone backs out of the Stripe checkout page. No charge was
- * made, no account was created. Configured on the admin side, so this route
+ * Reached when someone backs out of checkout. No charge was made, no account
+ * was created. The Stripe path is configured on the admin side, so this route
  * just has to exist at this exact path.
  *
  * Contract: docs/13-KRONGAGE-IO-STRIPE-HANDOFF.md §5.

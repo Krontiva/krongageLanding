@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import { CheckCircle } from '@phosphor-icons/react';
 import { formatUsd } from '@/src/lib/format-price';
+import type { LivePlan } from '@/src/lib/pricing';
 import { Switch } from '@/components/ui/switch';
 
 const CheckoutModal      = dynamic(() => import('./CheckoutModal'),       { ssr: false });
@@ -15,8 +16,13 @@ type Plan = {
   monthlyPrice: number | null;
   /** Discounted monthly-equivalent — the big "/mo" figure on the annual toggle. */
   annualPrice: number | null;
-  /** What Stripe charges for a year. Never derive this by multiplying by 12. */
+  /** What is charged for a year. Never derive this by multiplying by 12. */
   annualTotal?: number | null;
+  /** Paystack only: today's GHS amount for a month / the full year. */
+  monthlyGhs?: number | null;
+  annualTotalGhs?: number | null;
+  /** Paystack only: the refunded card-check charge at signup, in GHS. */
+  cardCheckGhs?: number | null;
   trialDays?: number | null;
   currency: string;
   badge: string | null;
@@ -137,7 +143,9 @@ const PLANS: Plan[] = [
 const COMPARISON_ROWS = [
   ['Team members',           '1',               '5',          '10',          'Unlimited'],
   ['KronChat channels',      'WhatsApp, Email', 'Any 3',      'Any 5',       'Unlimited'],
-  ['KronChat Captain AI',    '100 msgs',        '1,000 msgs', '10,000 msgs', '500K+'],
+  // Captain AI is not metered in messages: it draws on the plan's shared AI-token
+  // allowance (the "AI tokens / mo" row), which is what the platform enforces.
+  ['KronChat Captain AI',    'Uses AI tokens',  'Uses AI tokens', 'Uses AI tokens', 'Uses AI tokens'],
   ['Social channels',        '4',               '8',          'All',         'All'],
   ['Social posts / mo',      '10',              '25',         '100',         'Custom'],
   ['Campaign contacts / mo', '50',              '125',        '200',         'Custom'],
@@ -151,16 +159,6 @@ const COMPARISON_ROWS = [
   ['Data archive requests',  '✓',               '✓',          '✓',           '✓'],
   ['Support',                'Email',            'Email',      'Priority',    'Dedicated CSM'],
 ];
-
-type LivePlan = {
-  id: string;
-  monthlyPrice?: number | null;
-  annualPrice?: number | null;
-  annualTotal?: number | null;
-  annualPricePerMonth?: number | null;
-  trialDays?: number | null;
-  currency?: string;
-};
 
 /** Used only if admin omits trialDays; admin's value always wins. */
 const FALLBACK_TRIAL_DAYS = 14;
@@ -179,15 +177,25 @@ function mergeLivePlans(livePlans: LivePlan[] | null | undefined) {
 
     // Prefer admin's exact figures; fall back to the older rounded keys so an
     // out-of-order deploy degrades to today's behaviour instead of blank prices.
-    const annualPerMonth = live?.annualPricePerMonth ?? live?.annualPrice ?? null;
+    // Paystack's { usd, ghs } pairs are used as a USD fallback too, in case the
+    // new endpoint drops the older flat keys.
+    const monthlyUsd       = live?.monthlyPrice ?? live?.monthly?.usd ?? null;
+    const annualTotalExact = live?.annualTotal ?? live?.annual?.usd ?? null;
+    const annualPerMonth =
+      live?.annualPricePerMonth ?? live?.annualPrice
+      ?? (annualTotalExact != null ? Math.round((annualTotalExact / 12) * 100) / 100 : null);
     const annualTotal =
-      live?.annualTotal ?? (annualPerMonth != null ? annualPerMonth * 12 : null);
+      annualTotalExact ?? (annualPerMonth != null ? annualPerMonth * 12 : null);
 
     return {
       ...plan,
-      monthlyPrice: live?.monthlyPrice ?? null,
+      monthlyPrice: monthlyUsd,
       annualPrice:  annualPerMonth,
       annualTotal,
+      // Absent when admin's GHS prices are unavailable — the page then shows USD only.
+      monthlyGhs:     live?.monthly?.ghs ?? null,
+      annualTotalGhs: live?.annual?.ghs ?? null,
+      cardCheckGhs:   live?.cardCheckGhs ?? null,
       trialDays:    live?.trialDays ?? FALLBACK_TRIAL_DAYS,
       currency:     live?.currency  ?? plan.currency,
     };
@@ -222,6 +230,7 @@ export default function PricingPage({ initialLivePlans }: { initialLivePlans?: L
         <div className="inline-flex items-center gap-2 bg-[#0D47A1] text-white text-[11px] font-bold tracking-[0.12em] uppercase px-[18px] py-1.5 rounded-full mb-6">Simple, Transparent Pricing</div>
         <h1 className="text-[44px] font-normal text-[#0f172a] leading-[1.15] tracking-[-1px] mb-3 max-[1024px]:text-[34px] max-[640px]:text-[28px]">Plans that grow<br />with your team</h1>
         <p className="text-base text-[#64748b] leading-[1.75] max-w-[480px] mx-auto mb-10 max-[640px]:text-[15px]">Start free. Scale as you grow. All prices in USD — no hidden fees.</p>
+        {/* STRIPE (on hold): "Start free. Scale as you grow. All prices in USD — no hidden fees." */}
 
         {/* Toggle switch */}
         <div className="inline-flex items-center gap-3 mb-14">
@@ -346,6 +355,8 @@ export default function PricingPage({ initialLivePlans }: { initialLivePlans?: L
                               {firstChargeDate ? ` on ${firstChargeDate}` : ` on day ${trialDays}`}
                             </>
                           )}
+                          <br />
+                          Small card check, refunded immediately.
                         </p>
                       )}
                     </>
@@ -386,7 +397,8 @@ export default function PricingPage({ initialLivePlans }: { initialLivePlans?: L
           '14-day free trial — cancel anytime',
           'Enterprise-grade security',
           'Single-tenant hosted',
-          'Stripe-secured checkout',
+          'Paystack-secured card checkout',
+          // STRIPE (on hold): 'Stripe-secured checkout',
         ].map(text => (
           <div key={text} className="flex items-center gap-2 text-[13px] text-[#64748b] font-medium">
             <span className="w-5 h-5 rounded-full bg-[#EEF5FD] flex items-center justify-center shrink-0">

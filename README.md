@@ -42,3 +42,4 @@ None of these are required to browse the marketing pages — only the checkout, 
 See [STRUCTURE.md](./STRUCTURE.md) for the full directory layout, page map, and component inventory.
 
 Integration handoff docs (Stripe, Paystack, provisioning API, design system) live in [docs/](./docs).
+Paid checkout is **Paystack only** ([docs/16](./docs/16-KRONGAGE-IO-PAYSTACK-HANDOFF.md), [docs/14](./docs/14-PAYSTACK-MIGRATION.md)); the Stripe code is commented out, marked `STRIPE (on hold)`.

@@ -1,40 +1,40 @@
 'use client';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Key, HandWaving, Warning, Gift } from '@phosphor-icons/react';
 import { formatUsd } from '@/src/lib/format-price';
-import { storeEmbeddedSession } from '@/src/lib/checkout-session';
+// STRIPE (on hold — commented out 2026-11-26, not deleted; see docs/14-PAYSTACK-MIGRATION.md)
+// import { storeEmbeddedSession } from '@/src/lib/checkout-session';
+import { loadPaystack, openPaystackPopup } from '@/src/lib/paystack-popup';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { userDetailsSchema, type UserDetails } from '@/lib/schemas/user-details';
 
 /**
- * Paid-plan signup: collect details, then hand off to Stripe Checkout.
+ * Paid-plan signup: collect details, then hand off to Paystack (cards only).
  *
- * Two modes, chosen by NEXT_PUBLIC_CHECKOUT_MODE:
+ *   this form → POST /api/checkout → access_code → Paystack Inline popup over
+ *   this page. If the script can't load or the popup errors, we fall back to
+ *   the full-page authorization_url. Success → /signup/complete?reference=…,
+ *   close → /signup/cancelled.
  *
- *   unset / anything else   this form → POST /api/checkout → redirect to
- *                           checkout.stripe.com. The proven path; the default
- *                           on purpose, so a missing or fat-fingered env var
- *                           fails back to the flow that works.
+ * We hold no secret and no Paystack key: the server route holds WEBHOOK_SECRET.
+ * The account is provisioned from Paystack's webhook to admin — never from the
+ * browser. Landing on /signup/complete is not proof of payment.
  *
- *   'embedded'              this form → POST /api/checkout with ui_mode →
- *                           client secret → /checkout, where Stripe's form is
- *                           mounted inside our own layout.
+ * The Stripe flows (hosted redirect and embedded) are commented out below,
+ * marked "STRIPE (on hold)", so they can be restored if Stripe comes back.
  *
- * Either way we hold no secret: the server route holds WEBHOOK_SECRET, and in
- * embedded mode the publishable key arrives with the session rather than from
- * our env. The card is always captured by Stripe, and the account is always
- * provisioned from Stripe's webhook to admin — never from the browser. Landing
- * on /signup/complete is not proof of payment in either mode.
- *
- * Prices are USD; there is no currency conversion anywhere in this flow.
- * Contract: docs/13-KRONGAGE-IO-STRIPE-HANDOFF.md §2.
+ * Prices are fixed in USD. Under Paystack the charge is in GHS at the daily
+ * rate, but only USD is shown on the site (product decision 2026-11-27).
+ * Contract: docs/13-KRONGAGE-IO-STRIPE-HANDOFF.md §2 (Stripe) and
+ * docs/16-KRONGAGE-IO-PAYSTACK-HANDOFF.md §2–4 (Paystack).
  */
 
-const EMBEDDED = process.env.NEXT_PUBLIC_CHECKOUT_MODE === 'embedded';
+// STRIPE (on hold)
+// const EMBEDDED = process.env.NEXT_PUBLIC_CHECKOUT_MODE === 'embedded';
 
 /** Used only if admin omits trialDays; admin's value always wins. */
 const FALLBACK_TRIAL_DAYS = 14;
@@ -45,8 +45,12 @@ interface Plan {
   monthlyPrice: number | null;
   /** Discounted monthly-equivalent — the headline "/mo" figure on annual. */
   annualPrice: number | null;
-  /** What Stripe charges for a year. Never derive it by multiplying by 12. */
+  /** What is charged for a year. Never derive it by multiplying by 12. */
   annualTotal?: number | null;
+  /** Paystack only: today's GHS amount for a month / the full year. */
+  monthlyGhs?: number | null;
+  annualTotalGhs?: number | null;
+  cardCheckGhs?: number | null;
   trialDays?: number | null;
   currency: string;
 }
@@ -64,7 +68,8 @@ interface Props {
  */
 type ConflictReason = 'active_account' | 'subscription_inactive';
 
-type Step = 'details' | 'redirecting' | 'exists' | 'error';
+/** 'paying' hides this dialog while the Paystack popup is open over the page. */
+type Step = 'details' | 'redirecting' | 'paying' | 'exists' | 'error';
 
 const fieldBase = "w-full border-[1.5px] border-[#e2e8f0] rounded-[10px] px-3 py-[10px] text-sm outline-none text-[#0f172a] bg-white box-border transition-colors focus-visible:border-[#0D47A1]";
 const fieldError = "w-full border-[1.5px] border-[#f87171] rounded-[10px] px-3 py-[10px] text-sm outline-none text-[#0f172a] bg-white box-border transition-colors focus-visible:border-[#0D47A1]";
@@ -95,8 +100,15 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
   // that's the full-year total, NOT the "/mo" figure in the header above it.
   const chargeAmount = annual ? plan.annualTotal ?? price * 12 : price;
 
-  // Stripe charges nothing today and starts billing at trial end. Shown so the
-  // customer knows exactly what happens and when.
+  // Warm the Paystack script while the customer fills in the form, so the popup
+  // opens straight after submit. A failure here is fine — onValid retries, then
+  // falls back to the redirect URL.
+  useEffect(() => {
+    loadPaystack().catch(() => {});
+  }, []);
+
+  // Only the refunded card check is taken today; billing starts at trial end.
+  // Shown so the customer knows exactly what happens and when.
   const firstChargeLabel = useMemo(
     () => new Date(Date.now() + trialDays * 864e5).toLocaleDateString('en-GB', {
       day: 'numeric', month: 'long', year: 'numeric',
@@ -121,9 +133,8 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
             company:   form.company,
             phone:     form.phone,
           },
-          // Omitted entirely in redirect mode so admin's response is byte-for-byte
-          // the one that was proven end to end.
-          ...(EMBEDDED ? { ui_mode: 'embedded' } : {}),
+          // STRIPE (on hold): embedded mode asked admin for a client secret.
+          // ...(EMBEDDED ? { ui_mode: 'embedded' } : {}),
         }),
       });
 
@@ -140,7 +151,9 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
         return;
       }
 
-      const usable = res.ok && (EMBEDDED ? data?.client_secret && data?.publishable_key : data?.url);
+      const usable = res.ok && (data?.access_code || data?.authorization_url);
+      // STRIPE (on hold):
+      // const usable = res.ok && (EMBEDDED ? data?.client_secret && data?.publishable_key : data?.url);
       if (!usable) {
         setServerError(
           res.status === 429
@@ -151,43 +164,93 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
         return;
       }
 
-      if (EMBEDDED) {
-        // Stash the session and move to our own page. If storage is unavailable
-        // (private mode, storage disabled) there is nothing for /checkout to
-        // read, so fall through to the error state rather than routing to a page
-        // that can only dead-end.
-        try {
-          storeEmbeddedSession({
-            clientSecret:   data.client_secret,
-            publishableKey: data.publishable_key,
-            sessionId:      data.session_id ?? null,
-            planId:         plan.id,
-            planName:       plan.name,
-            billing,
-          });
-        } catch {
-          setServerError('Your browser blocked checkout storage. Please try again with private browsing off.');
-          setStep('error');
-          return;
-        }
-        window.location.href = '/checkout';
-        return;
-      }
+      await startPaystack(data);
 
-      // Hand off to Stripe. No further state here — the user leaves this page.
-      window.location.href = data.url;
+      // STRIPE (on hold) — embedded and hosted-redirect hand-offs:
+      // if (EMBEDDED) {
+      //   // Stash the session and move to our own page. If storage is unavailable
+      //   // (private mode, storage disabled) there is nothing for /checkout to
+      //   // read, so fall through to the error state rather than routing to a page
+      //   // that can only dead-end.
+      //   try {
+      //     storeEmbeddedSession({
+      //       clientSecret:   data.client_secret,
+      //       publishableKey: data.publishable_key,
+      //       sessionId:      data.session_id ?? null,
+      //       planId:         plan.id,
+      //       planName:       plan.name,
+      //       billing,
+      //     });
+      //   } catch {
+      //     setServerError('Your browser blocked checkout storage. Please try again with private browsing off.');
+      //     setStep('error');
+      //     return;
+      //   }
+      //   window.location.href = '/checkout';
+      //   return;
+      // }
+      //
+      // // Hand off to Stripe. No further state here — the user leaves this page.
+      // window.location.href = data.url;
     } catch {
       setServerError('Network error — please check your connection and try again.');
       setStep('error');
     }
   }
 
+  async function startPaystack(data: {
+    access_code?: string | null;
+    authorization_url?: string | null;
+    reference?: string | null;
+  }) {
+    const authUrl = data.authorization_url || null;
+    const fail = (msg: string) => {
+      // Full-page Paystack checkout is the same transaction, so it's a safe
+      // fallback whenever the popup can't be used.
+      if (authUrl) { window.location.href = authUrl; return; }
+      setServerError(msg);
+      setStep('error');
+    };
+
+    if (!data.access_code) { fail('We couldn’t open the payment window. Please try again shortly.'); return; }
+
+    try {
+      await loadPaystack();
+    } catch {
+      fail('The payment window couldn’t load. Please check your connection or disable any script blocker, then try again.');
+      return;
+    }
+
+    // Hide our dialog: a modal dialog blocks pointer events on everything else,
+    // including Paystack's overlay.
+    setStep('paying');
+    try {
+      openPaystackPopup(data.access_code, {
+        onSuccess: (tx) => {
+          // Not proof of payment — admin confirms with Paystack. The reference
+          // is passed along for support traceability only.
+          const q = new URLSearchParams({ plan: plan.name });
+          const ref = tx?.reference || tx?.trxref || data.reference;
+          if (ref) q.set('reference', ref);
+          window.location.href = `/signup/complete?${q}`;
+        },
+        onCancel: () => { window.location.href = '/signup/cancelled'; },
+        onError: (err) => {
+          console.error('[checkout] Paystack popup error:', err);
+          fail('The payment window ran into a problem. Please try again.');
+        },
+      });
+    } catch {
+      fail('We couldn’t open the payment window. Please try again shortly.');
+    }
+  }
+
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open={step !== 'paying'} onOpenChange={(open) => { if (!open && step !== 'paying') onClose(); }}>
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        className="p-0 gap-0 max-w-[440px] rounded-[20px] overflow-hidden"
+        className="p-0 gap-0 max-w-[440px] rounded-[20px] overflow-x-hidden overflow-y-auto max-h-[calc(100dvh-2rem)]"
       >
         {/* Header */}
         <div className="bg-[#0D47A1] px-7 py-6 text-white relative">
@@ -227,14 +290,18 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
             <strong className="font-extrabold">
               Start your {trialDays}-day free trial ($0 today).
             </strong>{' '}
-            {EMBEDDED
-              ? 'Enter your card details on the next step — Stripe handles them securely and we never see them'
-              : 'Enter your card details on Stripe’s secure checkout page'} — cancel any time before{' '}
+            {'Enter your card in Paystack’s secure window — we check it with a small charge, refunded immediately'}
+            {/* STRIPE (on hold):
+                EMBEDDED
+                  ? 'Enter your card details on the next step — Stripe handles them securely and we never see them'
+                  : 'Enter your card details on Stripe’s secure checkout page' */}
+            {' '}— cancel any time before{' '}
             <strong className="font-extrabold">{firstChargeLabel}</strong>{' '}
             and you won&apos;t be charged. Otherwise, it&apos;s{' '}
             <strong className="font-extrabold">
               ${formatUsd(chargeAmount)}{annual ? ' for the full year' : '/month'}
-            </strong>{' '}
+            </strong>
+{' '}
             starting then.
           </div>
         </div>
@@ -366,7 +433,7 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
                 />
               </div>
 
-              {/* This email becomes the login identity and the Stripe customer email */}
+              {/* This email becomes the login identity and the payment-provider customer email */}
               <p className="text-xs text-[#94a3b8] leading-[1.5] -mt-1">
                 Your login details will be sent to this email address.
               </p>
@@ -385,7 +452,8 @@ export default function CheckoutModal({ plan, annual, onClose }: Props) {
                   <path d="M3.5 5.5V4a2.5 2.5 0 015 0v1.5" stroke="#94a3b8" strokeWidth="1.2" strokeLinecap="round"/>
                 </svg>
                 <p className="text-xs text-[#94a3b8]">
-                  Secured by Stripe · We never see your card details
+                  {/* STRIPE (on hold): "Secured by Stripe" */}
+                  Secured by Paystack · We never see your card details
                 </p>
               </div>
             </form>

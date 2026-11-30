@@ -16,7 +16,7 @@ const ORBIT_CHIPS = [
 ];
 
 const TRUST_ITEMS = [
-  'No credit card required',
+  'Free plan — no card needed',
   '14-day free trial',
   'Cancel anytime',
 ];

@@ -52,6 +52,11 @@ No payment, no Stripe involvement at all.
 
 ## Paid plan checkout (`growth`, `professional`)
 
+> **Superseded 2026-11-26:** paid checkout is now Paystack only and the Stripe code below is
+> commented out. See [16-KRONGAGE-IO-PAYSTACK-HANDOFF.md](./16-KRONGAGE-IO-PAYSTACK-HANDOFF.md)
+> and [14-PAYSTACK-MIGRATION.md](./14-PAYSTACK-MIGRATION.md). `NEXT_PUBLIC_CHECKOUT_MODE` is no
+> longer read.
+
 Two modes, chosen by the `NEXT_PUBLIC_CHECKOUT_MODE` env var:
 
 - **Redirect (default)** — form → `POST /api/checkout` (no `ui_mode`) → response has `{ url }` → `window.location.href = url` → Stripe-hosted checkout.stripe.com.

@@ -19,16 +19,25 @@
  *
  * `session_id` may be appended for support traceability only (§12a). We do not
  * read it, and nothing here depends on any query param being present.
+ *
+ * Under Paystack, the transaction `reference` is shown so a customer can quote
+ * it to support. It is display-only; admin confirms payment with Paystack.
  */
+
 
 interface Props {
   /** Optional plan label for the copy. Absent on the paid redirect path. */
   planName?: string;
   /** The free-starter modal passes ?type=free; paid arrivals carry nothing. */
   isFree?: boolean;
+  /** Paystack transaction reference, already validated by the page. */
+  reference?: string;
 }
 
-export default function CompleteContent({ planName = '', isFree = false }: Props) {
+export default function CompleteContent({ planName = '', isFree = false, reference = '' }: Props) {
+  // STRIPE (on hold): set to `Boolean(reference)` to show the Stripe wording
+  // again for arrivals without a Paystack reference.
+  const paystack = true;
   return (
     <>
       {/* Icon */}
@@ -74,10 +83,20 @@ export default function CompleteContent({ planName = '', isFree = false }: Props
         {!isFree && (
           <div className="flex items-start gap-3 text-sm text-[#475569] leading-[1.5]">
             <span className="w-6 h-6 rounded-full bg-[#0D47A1] text-white text-xs font-extrabold flex items-center justify-center shrink-0 mt-px">3</span>
-            <span>Nothing has been charged today. Your first payment is taken at the end of your <strong>14-day free trial</strong>, and you can cancel before then.</span>
+            {paystack ? (
+              <span>Nothing has been charged today apart from a <strong>small card check</strong>, which is refunded immediately. Your first payment is taken at the end of your <strong>14-day free trial</strong>, and you can cancel before then.</span>
+            ) : (
+              <span>Nothing has been charged today. Your first payment is taken at the end of your <strong>14-day free trial</strong>, and you can cancel before then.</span>
+            )}
           </div>
         )}
       </div>
+
+      {!isFree && reference && (
+        <p className="text-xs text-[#94a3b8] mt-6">
+          Payment reference: <span className="font-mono text-[#475569]">{reference}</span>
+        </p>
+      )}
 
       <div className="h-px bg-[#f1f5f9] my-9" />
 

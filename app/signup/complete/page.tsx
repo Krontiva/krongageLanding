@@ -1,8 +1,8 @@
 import CompleteContent from './CompleteContent';
 
 /**
- * /signup/complete — Stripe Checkout success_url / return_url, and the
- * free-starter landing.
+ * /signup/complete — Stripe Checkout success_url / return_url, the Paystack
+ * popup success / callback_url, and the free-starter landing.
  *
  * Fully server-rendered, including the copy. The query is read here as a prop
  * rather than with `useSearchParams` in the browser, which means the customer's
@@ -34,9 +34,16 @@ export const metadata = {
 export default async function SignupCompletePage({
   searchParams,
 }: {
-  searchParams: Promise<{ plan?: string; type?: string }>;
+  searchParams: Promise<{ plan?: string; type?: string; reference?: string; trxref?: string }>;
 }) {
   const params = await searchParams;
+
+  // Paystack: the popup path appends ?reference=, the full-page redirect path
+  // appends ?reference=…&trxref=… (same value). Shown for support traceability
+  // only — never trusted as proof of payment. Restricted to Paystack's
+  // reference alphabet so the page can't be used to echo arbitrary text.
+  const rawRef = params.reference || params.trxref || '';
+  const reference = /^[A-Za-z0-9._=-]{1,100}$/.test(rawRef) ? rawRef : '';
 
   return (
     <div className="min-h-[80vh] flex items-center justify-center px-6 pt-[108px] pb-10 bg-[#f0f7ff]">
@@ -44,6 +51,7 @@ export default async function SignupCompletePage({
         <CompleteContent
           planName={params.plan || ''}
           isFree={params.type === 'free'}
+          reference={reference}
         />
       </div>
     </div>

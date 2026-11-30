@@ -1,26 +1,27 @@
 /**
  * POST /api/checkout
  *
- * Creates a Stripe Checkout Session by proxying to the admin app.
+ * Starts a paid Paystack checkout by proxying to the admin app, which answers
+ * { access_code, authorization_url, reference, card_check_ghs, trial_days,
+ * first_charge }. The browser opens the popup with access_code, or falls back to
+ * authorization_url.
  *
- * Two modes, chosen by the caller:
- *   (default)          → { url, session_id }                       redirect to Stripe
- *   ui_mode:'embedded' → { client_secret, publishable_key, ... }   mount on /checkout
- *
- * The default path sends no `ui_mode` at all, which is what keeps admin's
- * response byte-identical to the flow that was proven end to end.
+ * The Stripe modes (hosted redirect → { url }, embedded → { client_secret,
+ * publishable_key }) are commented out below, marked "STRIPE (on hold)".
  *
  * This MUST stay server-side: it carries WEBHOOK_SECRET as a bearer token, which
  * must never reach client-side JavaScript.
  *
  * We deliberately send NO amount, currency or price id — admin resolves the
- * Stripe Price from its live catalog. That is what makes it impossible for a
+ * price from its live catalog. That is what makes it impossible for a
  * tampered browser request to buy Professional at Starter prices, and it is why
  * this route needs no amount-verification guard of its own.
  *
- * Prices are USD end to end. There is no currency conversion anywhere.
+ * Prices are fixed in USD. Under Paystack admin charges GHS at the daily rate;
+ * the conversion happens entirely on their side.
  *
- * Contract: docs/13-KRONGAGE-IO-STRIPE-HANDOFF.md §2.
+ * Contract: docs/16-KRONGAGE-IO-PAYSTACK-HANDOFF.md §2
+ * (Stripe, on hold: docs/13-KRONGAGE-IO-STRIPE-HANDOFF.md §2).
  */
 
 import { NextRequest, NextResponse } from 'next/server';
@@ -52,12 +53,11 @@ export async function POST(req: NextRequest) {
 
   const planId = body.plan?.id ?? '';
   const billing = body.plan?.billing === 'annual' ? 'annual' : 'monthly';
-  // Anything other than an explicit "embedded" is the redirect flow. Admin keeps
-  // the no-ui_mode response shape identical, so omitting the field entirely (not
-  // sending "hosted") is what guarantees the redirect path is untouched.
-  const embedded = body.ui_mode === 'embedded';
+  // STRIPE (on hold): anything other than an explicit "embedded" was the redirect
+  // flow; omitting ui_mode entirely kept admin's redirect response untouched.
+  // const embedded = body.ui_mode === 'embedded';
   const user = body.user ?? {};
-  // Email is the login identity, the Stripe customer email, and the key billing
+  // Email is the login identity, the payment customer email, and the key billing
   // events are matched on — normalise it here so one casing is used everywhere.
   const email = (user.email ?? '').trim().toLowerCase();
 
@@ -85,8 +85,8 @@ export async function POST(req: NextRequest) {
           phone: user.phone?.trim() || '',
         },
         source: 'krongage-web',
-        // Omitted entirely on the redirect path — see `embedded` above.
-        ...(embedded ? { ui_mode: 'embedded' } : {}),
+        // STRIPE (on hold): omitted entirely on the redirect path.
+        // ...(embedded ? { ui_mode: 'embedded' } : {}),
       }),
       cache: 'no-store',
       // Session creation is normally ~1.3s. Without a ceiling, an admin host that
@@ -98,42 +98,64 @@ export async function POST(req: NextRequest) {
     const data = await res.json().catch(() => null);
 
     if (res.ok) {
-      // The two modes return different shapes, so the "is this session usable?"
-      // guard has to differ too. An embedded response carries no `url` at all —
-      // checking for one here would fail every embedded session as a 502.
-      if (embedded) {
-        // Both are required: the secret mounts the form, and the key is what
-        // Stripe.js authenticates with. Admin resolves the key from the same
-        // config that created the session, so a cross-sandbox mismatch can't
-        // happen — but a missing one still leaves nothing to mount.
-        if (!data?.client_secret || !data?.publishable_key) {
-          console.error('[checkout] Admin returned 200 without client_secret/publishable_key:', JSON.stringify(data));
-          return NextResponse.json({ error: 'Could not start checkout' }, { status: 502 });
-        }
-        // The client secret is designed to live in the browser and is scoped to
-        // this one session; the publishable key is publishable by definition.
-        // Neither is WEBHOOK_SECRET, which never leaves this file.
-        return NextResponse.json({
-          client_secret:   data.client_secret,
-          publishable_key: data.publishable_key,
-          session_id:      data.session_id ?? null,
-        });
-      }
-
-      // A 200 without a url is not a usable session — treat it as an upstream
-      // failure rather than redirecting the browser to `undefined`.
-      if (!data?.url) {
-        console.error('[checkout] Admin returned 200 without a url:', JSON.stringify(data));
+      // Either is enough: access_code opens the popup, authorization_url is the
+      // full-page fallback if the popup can't load. Both should normally arrive.
+      const accessCode = typeof data?.access_code === 'string' ? data.access_code : null;
+      const authUrl =
+        typeof data?.authorization_url === 'string' && data.authorization_url.startsWith('https://')
+          ? data.authorization_url
+          : null;
+      if (!accessCode && !authUrl) {
+        console.error('[checkout] Admin returned 200 without access_code/authorization_url:', JSON.stringify(data));
         return NextResponse.json({ error: 'Could not start checkout' }, { status: 502 });
       }
-      return NextResponse.json({ url: data.url, session_id: data.session_id ?? null });
+      return NextResponse.json({
+        provider:          'paystack',
+        access_code:       accessCode,
+        authorization_url: authUrl,
+        reference:         data?.reference ?? null,
+        card_check_ghs:    typeof data?.card_check_ghs === 'number' ? data.card_check_ghs : null,
+        trial_days:        typeof data?.trial_days === 'number' ? data.trial_days : null,
+        first_charge:      data?.first_charge ?? null,
+      });
+
+      // STRIPE (on hold) — embedded and hosted-redirect responses:
+      // // The two modes return different shapes, so the "is this session usable?"
+      // // guard has to differ too. An embedded response carries no `url` at all —
+      // // checking for one here would fail every embedded session as a 502.
+      // if (embedded) {
+      //   // Both are required: the secret mounts the form, and the key is what
+      //   // Stripe.js authenticates with. Admin resolves the key from the same
+      //   // config that created the session, so a cross-sandbox mismatch can't
+      //   // happen — but a missing one still leaves nothing to mount.
+      //   if (!data?.client_secret || !data?.publishable_key) {
+      //     console.error('[checkout] Admin returned 200 without client_secret/publishable_key:', JSON.stringify(data));
+      //     return NextResponse.json({ error: 'Could not start checkout' }, { status: 502 });
+      //   }
+      //   // The client secret is designed to live in the browser and is scoped to
+      //   // this one session; the publishable key is publishable by definition.
+      //   // Neither is WEBHOOK_SECRET, which never leaves this file.
+      //   return NextResponse.json({
+      //     client_secret:   data.client_secret,
+      //     publishable_key: data.publishable_key,
+      //     session_id:      data.session_id ?? null,
+      //   });
+      // }
+      //
+      // // A 200 without a url is not a usable session — treat it as an upstream
+      // // failure rather than redirecting the browser to `undefined`.
+      // if (!data?.url) {
+      //   console.error('[checkout] Admin returned 200 without a url:', JSON.stringify(data));
+      //   return NextResponse.json({ error: 'Could not start checkout' }, { status: 502 });
+      // }
+      // return NextResponse.json({ url: data.url, session_id: data.session_id ?? null });
     }
 
     // Already has an account — a real user path, not an error.
     //
-    // `reason` splits it in two (handoff §2a): `active_account` → "sign in
-    // instead"; `subscription_inactive` → a lapsed customer who can restart the
-    // plan themselves via the Customer Portal. Pass both fields through and treat
+    // `reason` splits it in two: `active_account` → "sign in instead";
+    // `subscription_inactive` → a lapsed customer who reactivates inside the app
+    // (Settings → Billing). Pass both fields through and treat
     // login_url as opaque — the inactive variant carries a path, so rebuilding it
     // from NEXT_PUBLIC_APP_URL would drop the destination.
     if (res.status === 409) {
