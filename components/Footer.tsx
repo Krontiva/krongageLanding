@@ -132,7 +132,18 @@ export default function Footer() {
               </a>
             </span>
             <span className="text-[#cbd5e1]">·</span>
-            <span>© {new Date().getFullYear()} Krontiva. KronGage is a product of Krontiva Ltd. All Rights Reserved.</span>
+            <span>
+              © {new Date().getFullYear()} Krontiva. KronGage is a product of{' '}
+              <a
+                href="https://www.krontiva.africa/"
+                target="_blank"
+                rel="noopener"
+                className="text-[#0D47A1] font-semibold no-underline hover:underline"
+              >
+                Krontiva Africa
+              </a>
+              . All Rights Reserved.
+            </span>
           </div>
           <div className="flex gap-6 flex-wrap">
             <Link href="/privacy-policy" className={bottomLinkClass}>Privacy Policy</Link>
